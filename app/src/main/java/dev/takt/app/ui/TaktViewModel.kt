@@ -1210,6 +1210,19 @@ class TaktViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun installBundledWatchface(assetPath: String = "watchfaces/takt_edge_rails_410x502.bin") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                app.assets.open(assetPath).use { it.readBytes() }
+            }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                _bannerEvent.value = BannerEvent("Встроенный циферблат не найден")
+                return@launch
+            }
+            app.xiaomiClient.installWatchface(bytes)
+        }
+    }
+
     fun createWatchAlarm(
         hour: Int,
         minute: Int,

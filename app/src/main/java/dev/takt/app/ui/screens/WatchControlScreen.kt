@@ -514,7 +514,7 @@ fun WatchControlScreen(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = { watchfacePicker.launch(arrayOf("*/*")) },
+                                onClick = { vm.installBundledWatchface() },
                                 enabled = uploadPct == null && connected,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(10.dp),
@@ -525,9 +525,26 @@ fun WatchControlScreen(
                                     disabledContentColor = TaktColors.TextTertiary
                                 )
                             ) {
+                                Text(
+                                    if (uploadPct != null) "Загрузка $uploadPct%" else "Установить TAKT Edge Rails",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            Button(
+                                onClick = { watchfacePicker.launch(arrayOf("*/*")) },
+                                enabled = uploadPct == null && connected,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = TaktColors.SurfaceElevated,
+                                    contentColor = TaktColors.TextSecondary,
+                                    disabledContainerColor = TaktColors.SurfaceElevated,
+                                    disabledContentColor = TaktColors.TextTertiary
+                                )
+                            ) {
                                 Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (uploadPct != null) "Загрузка $uploadPct%" else "Установить", style = MaterialTheme.typography.labelLarge)
+                                Text("Установить из файла", style = MaterialTheme.typography.labelMedium)
                             }
                             uploadPct?.let { pct ->
                                 AnimatedMetricBar(fraction = pct / 100f, color = TaktColors.StrainBlue)

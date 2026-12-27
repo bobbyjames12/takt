@@ -1,0 +1,7 @@
+[
+  {"name": "tap_date",    "app": "calendar", "x": 80,  "y": 44,  "w": 250, "h": 76},
+  {"name": "tap_weather", "app": "weather",  "x": 52,  "y": 310, "w": 100, "h": 72},
+  {"name": "tap_hr",      "app": "hr",       "x": 156, "y": 310, "w": 98,  "h": 72},
+  {"name": "tap_steps",   "app": "steps",    "x": 258, "y": 310, "w": 102, "h": 72},
+  {"name": "tap_battery", "app": "battery",  "x": 145, "y": 410, "w": 120, "h": 48}
+]
