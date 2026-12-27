@@ -69,13 +69,21 @@ class WearableSyncService : Service() {
          * on Android 14/15 `SecurityException` (missing BLUETOOTH_CONNECT) or
          * `ForegroundServiceStartNotAllowedException` (background start restrictions).
          */
-        fun safeStart(context: Context, action: String = ACTION_START): Boolean {
+        fun safeStart(
+            context: Context,
+            action: String = ACTION_START,
+            alarmId: Long = -1L,
+            deadlineEpochSec: Long = -1L
+        ): Boolean {
             if (!hasBluetoothConnectPermission(context)) {
                 Log.w(TAG, "Skip starting WearableSyncService ($action): BLUETOOTH_CONNECT not granted")
                 return false
             }
             return try {
-                val intent = Intent(context, WearableSyncService::class.java).setAction(action)
+                val intent = Intent(context, WearableSyncService::class.java).setAction(action).apply {
+                    if (alarmId > 0L) putExtra(SmartAlarmScheduler.EXTRA_ALARM_ID, alarmId)
+                    if (deadlineEpochSec > 0L) putExtra(SmartAlarmScheduler.EXTRA_DEADLINE_EPOCH_SEC, deadlineEpochSec)
+                }
                 ContextCompat.startForegroundService(context, intent)
                 true
             } catch (e: Exception) {
@@ -146,12 +154,12 @@ class WearableSyncService : Service() {
         btReceiverRegistered = true
         initialized = true
         startWatchdog()
-        // Re-arm enabled Smart Alarm automatically on boot / app upgrade / service restart
+        // Re-arm unified Smart Alarms automatically on boot / app upgrade / service restart
         scope.launch {
             runCatching {
                 val app = application as TaktApplication
-                val cfg = app.repository.getOrCreateSmartAlarm()
-                if (cfg.enabled) app.smartAlarmEngine.arm(cfg)
+                app.repository.restoreSuppressedWatchAlarms(app.xiaomiClient, app.smartAlarmEngine)
+                app.smartAlarmEngine.armUnified(app.repository.getAllUnifiedAlarmsRaw())
             }
         }
     }
@@ -159,31 +167,39 @@ class WearableSyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!initialized) return START_NOT_STICKY
         val app = application as TaktApplication
+        val alarmId = intent?.getLongExtra(SmartAlarmScheduler.EXTRA_ALARM_ID, -1L) ?: -1L
+        val deadlineExtraSec = intent?.getLongExtra(SmartAlarmScheduler.EXTRA_DEADLINE_EPOCH_SEC, -1L) ?: -1L
         when (intent?.action) {
             SmartAlarmScheduler.ACTION_WINDOW_START -> {
                 scope.launch {
-                    val cfg = app.repository.getOrCreateSmartAlarm()
-                    if (!cfg.enabled) return@launch
+                    val alarm = app.repository.resolveActiveUnifiedAlarm(alarmId) ?: return@launch
+                    if (!alarm.enabled || alarm.pendingDelete || !alarm.smartEnabled) return@launch
                     val params = app.secureStore.getAlgorithmParams()
                     val baseline = dev.takt.app.alarm.SmartAlarmBaselineResolver.resolve(app.database.dao(), app.secureStore)
-                    val deadlineSec = SmartAlarmScheduler.computeWindowEndEpochSec(cfg)
-                    app.smartAlarmEngine.startWakeWindowMonitoring(
-                        config = cfg,
+                    val deadlineSec = deadlineExtraSec.takeIf { it > 0L }
+                        ?: (System.currentTimeMillis() / 1000L + alarm.smartWindowMin.coerceIn(5, 60) * 60L)
+                    app.smartAlarmEngine.startUnifiedWakeWindowMonitoring(
+                        alarm = alarm,
                         baseline = baseline,
                         sensitivity = params.lightAlarmMotionSensitivity,
                         wearSite = params.wearSite,
                         windowDeadlineEpochSec = deadlineSec,
-                        onTriggered = { reason -> app.repository.markAlarmTriggered(reason) }
+                        onTriggered = { reason -> app.repository.markUnifiedAlarmTriggered(alarm.id, reason) }
                     )
                 }
             }
             SmartAlarmScheduler.ACTION_HARD_DEADLINE -> {
                 scope.launch {
-                    val cfg = app.repository.getOrCreateSmartAlarm()
-                    if (!cfg.enabled) return@launch
-                    app.smartAlarmEngine.triggerHardDeadline(cfg) { reason ->
-                        app.repository.markAlarmTriggered(reason)
+                    val alarm = app.repository.resolveActiveUnifiedAlarm(alarmId) ?: return@launch
+                    if (!alarm.enabled || alarm.pendingDelete) return@launch
+                    app.smartAlarmEngine.triggerUnifiedHardDeadline(alarm) { reason ->
+                        app.repository.markUnifiedAlarmTriggered(alarm.id, reason)
                     }
+                }
+            }
+            SmartAlarmScheduler.ACTION_RESTORE_WATCH_ALARM -> {
+                scope.launch {
+                    app.repository.restoreSuppressedWatchAlarms(app.xiaomiClient, app.smartAlarmEngine)
                 }
             }
             ACTION_SYNC_NOW -> {

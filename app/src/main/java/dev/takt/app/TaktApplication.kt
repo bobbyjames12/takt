@@ -111,12 +111,24 @@ class TaktApplication : Application() {
                 TaktNotificationListenerService.instance?.handleMediaButton(key, volume)
             }
             override fun onDismissNotification(id: Int, pkg: String, key: String) {
+                if (smartAlarmEngine.isWatchCallAlertRinging) {
+                    smartAlarmEngine.dismiss()
+                    return
+                }
                 TaktNotificationListenerService.instance?.dismissFromWatch(id, key)
             }
             override fun onCallReject() {
+                if (smartAlarmEngine.isWatchCallAlertRinging) {
+                    smartAlarmEngine.dismiss()
+                    return
+                }
                 TaktNotificationListenerService.instance?.rejectIncomingCall()
             }
             override fun onCallIgnore() {
+                if (smartAlarmEngine.isWatchCallAlertRinging) {
+                    smartAlarmEngine.dismiss()
+                    return
+                }
                 TaktNotificationListenerService.instance?.silenceIncomingCall()
             }
             override fun onLookupContact(phoneNumber: String): String? =
@@ -141,6 +153,9 @@ class TaktApplication : Application() {
             override fun onStopWorkoutGps() = phoneDataSync.stopWorkoutGps()
             override suspend fun getCalendarEvents() =
                 repository.buildMergedWatchCalendarEvents(phoneDataSync.readUpcomingCalendarEvents())
+            override suspend fun onWatchAlarmsReceived(alarms: List<XiaomiWireProto.WatchAlarm>) {
+                repository.reconcileWatchAlarms(alarms, xiaomiClient, smartAlarmEngine)
+            }
             override suspend fun onWatchRemindersReceived(reminders: List<XiaomiWireProto.WatchReminder>) {
                 repository.reconcileWatchReminders(reminders, xiaomiClient)
             }
@@ -163,7 +178,14 @@ class TaktApplication : Application() {
             }
         }
 
-        smartAlarmEngine = SmartAlarmEngine(this, whoopClient)
+        smartAlarmEngine = SmartAlarmEngine(this, whoopClient, xiaomiClient).apply {
+            onEarlyWakeSuppressWatch = { alarmId, deadlineMs ->
+                repository.handleUnifiedAlarmEarlyWake(alarmId, deadlineMs, xiaomiClient, this)
+            }
+            onDismissedReArm = { dismissedId ->
+                repository.handleUnifiedAlarmDismissed(dismissedId, xiaomiClient, this)
+            }
+        }
         discoveryManager = WearableDiscoveryManager(this)
         scaleGattClient = XiaomiScaleS400GattClient(
             context = this,
@@ -231,6 +253,10 @@ class TaktApplication : Application() {
             // Run daily SQLite snapshot off the Main Thread so cold broadcast wakes never hit 10s ANR
             TaktDatabase.backupDatabaseFilesIfNeeded(this@TaktApplication)
             repository.ensureSeeded()
+            runCatching {
+                repository.restoreSuppressedWatchAlarms(xiaomiClient, smartAlarmEngine)
+                smartAlarmEngine.armUnified(repository.getAllUnifiedAlarmsRaw())
+            }
             if (!secureStore.whoopBundledImportV5Done) {
                 runCatching {
                     assets.open("local_whoop_export.zip").use { stream ->

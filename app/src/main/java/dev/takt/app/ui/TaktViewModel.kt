@@ -20,6 +20,7 @@ import dev.takt.app.data.CalendarRecurrence
 import dev.takt.app.data.db.CalendarTaskEntity
 import dev.takt.app.data.db.SmartAlarmEntity
 import dev.takt.app.data.db.TaktDatabase
+import dev.takt.app.data.db.UnifiedAlarmEntity
 import dev.takt.app.protocol.omron.OmronBpProtocol
 import dev.takt.app.protocol.whoop.WhoopBleClient
 import dev.takt.app.protocol.xiaomi.WatchNoteReconciler
@@ -124,6 +125,8 @@ class TaktViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val smartAlarm = repo.smartAlarm
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val unifiedAlarms = repo.unifiedAlarms
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val latestBody = repo.latestBodyMeasurement
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val bodyHistory = repo.recentBodyMeasurements
@@ -326,22 +329,28 @@ class TaktViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveUnifiedAlarm(alarm: UnifiedAlarmEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.saveUnifiedAlarm(alarm, app.xiaomiClient, app.smartAlarmEngine)
+        }
+    }
+
+    fun toggleUnifiedAlarm(alarm: UnifiedAlarmEntity, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.saveUnifiedAlarm(alarm.copy(enabled = enabled), app.xiaomiClient, app.smartAlarmEngine)
+        }
+    }
+
+    fun deleteUnifiedAlarm(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteUnifiedAlarm(id, app.xiaomiClient, app.smartAlarmEngine)
+        }
+    }
+
     fun testWhoopHaptics() {
         viewModelScope.launch {
             app.whoopClient.buzzMaverick(loopCount = 2)
             _bannerEvent.value = BannerEvent("Отправлен импульс вибрации на WHOOP 5.0 MG")
-        }
-    }
-
-    fun stopWhoopHaptics() {
-        viewModelScope.launch {
-            if (app.smartAlarmEngine.status.value.state == dev.takt.app.alarm.SmartAlarmEngine.AlarmState.RINGING) {
-                app.smartAlarmEngine.dismiss()
-            } else {
-                runCatching { app.whoopClient.stopHaptics() }
-                runCatching { app.whoopClient.cancelOnBandAlarm(1) }
-            }
-            _bannerEvent.value = BannerEvent("Команда остановки вибрации отправлена на WHOOP")
         }
     }
 
@@ -1201,9 +1210,25 @@ class TaktViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createWatchAlarm(hour: Int, minute: Int, repeatMode: Int = 1) {
-        app.xiaomiClient.createWatchAlarm(hour, minute, repeatMode, enabled = true)
-        _bannerEvent.value = BannerEvent("Будильник отправлен на часы")
+    fun createWatchAlarm(
+        hour: Int,
+        minute: Int,
+        repeatMode: Int = 1,
+        repeatFlags: Int = 0,
+        smartEnabled: Boolean = false
+    ) {
+        saveUnifiedAlarm(
+            UnifiedAlarmEntity(
+                hour = hour,
+                minute = minute,
+                enabled = true,
+                repeatMode = repeatMode,
+                repeatFlags = repeatFlags,
+                smartEnabled = smartEnabled,
+                smartWindowMin = 30
+            )
+        )
+        _bannerEvent.value = BannerEvent("Будильник сохранён и отправлен на часы и WHOOP")
     }
 
     fun toggleWatchAlarm(alarm: XiaomiWireProto.WatchAlarm, enabled: Boolean) =

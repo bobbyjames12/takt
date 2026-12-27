@@ -36,12 +36,16 @@ import dev.takt.app.data.db.HabitEntity
 import dev.takt.app.data.db.HabitLogEntity
 import dev.takt.app.data.db.JournalEntryEntity
 import dev.takt.app.data.db.JournalFactorEntity
+import dev.takt.app.alarm.SmartAlarmEngine
+import dev.takt.app.alarm.SmartAlarmScheduler
 import dev.takt.app.data.db.SmartAlarmEntity
 import dev.takt.app.data.db.TaktDao
+import dev.takt.app.data.db.UnifiedAlarmEntity
 import dev.takt.app.data.db.WorkoutEntity
 import dev.takt.app.data.db.toWhoopReferenceEntity
 import dev.takt.app.protocol.omron.OmronBpProtocol
 import dev.takt.app.protocol.whoop.WhoopDecoders
+import dev.takt.app.protocol.xiaomi.WatchAlarmReconciler
 import dev.takt.app.protocol.xiaomi.WatchNoteReconciler
 import dev.takt.app.protocol.xiaomi.XiaomiScaleS400Decoder
 import dev.takt.app.protocol.xiaomi.XiaomiWatchClient
@@ -80,6 +84,8 @@ class TaktRepository(
     private val bpMutex = Mutex()
     private val notesSyncMutex = Mutex()
     private val inFlightNoteCreateMs = ConcurrentHashMap<Long, Long>()
+    private val alarmsSyncMutex = Mutex()
+    private val inFlightAlarmCreateMs = ConcurrentHashMap<Long, Long>()
     private val pendingDirtyMinEpochSec = AtomicLong(Long.MAX_VALUE)
     // Dirty watermark for incremental WHOOP recompute (epochs modified since last full pass)
     @Volatile private var lastPruneWallMs: Long = 0L
@@ -124,6 +130,7 @@ class TaktRepository(
     val allCalendarTasks: Flow<List<CalendarTaskEntity>> = dao.observeAllCalendarTasks()
     val visibleDayNotes: Flow<List<DayNoteEntity>> = dao.observeVisibleDayNotes()
     val smartAlarm: Flow<SmartAlarmEntity?> = dao.observeSmartAlarm()
+    val unifiedAlarms: Flow<List<UnifiedAlarmEntity>> = dao.observeVisibleUnifiedAlarms()
     val latestBodyMeasurement: Flow<BodyMeasurementEntity?> = dao.observeLatestBodyMeasurement()
     val recentBodyMeasurements: Flow<List<BodyMeasurementEntity>> = dao.observeBodyMeasurements(60)
     val latestBloodPressure: Flow<BloodPressureEntity?> = dao.observeLatestBloodPressure()
@@ -234,6 +241,277 @@ class TaktRepository(
     suspend fun markAlarmTriggered(reason: String) {
         val current = getOrCreateSmartAlarm()
         dao.upsertSmartAlarm(current.copy(lastTriggeredText = reason))
+    }
+
+    // ── Unified Alarms (Single Source of Truth across ТАКТ, Redmi Watch 6 Lite, WHOOP 5.0 MG) ──
+
+    suspend fun getAllUnifiedAlarmsRaw(): List<UnifiedAlarmEntity> = dao.getAllUnifiedAlarmsRaw()
+
+    suspend fun resolveActiveUnifiedAlarm(alarmId: Long): UnifiedAlarmEntity? {
+        if (alarmId > 0L) {
+            dao.getUnifiedAlarmById(alarmId)?.let { return it }
+        }
+        val all = dao.getAllUnifiedAlarmsRaw()
+        return SmartAlarmScheduler.computeNextOccurrence(all)?.alarm
+            ?: all.firstOrNull { it.enabled && !it.pendingDelete }
+    }
+
+    suspend fun saveUnifiedAlarm(
+        alarm: UnifiedAlarmEntity,
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ): Long = alarmsSyncMutex.withLock {
+        val (normMode, normFlags) = WatchAlarmReconciler.normalizeRepeat(alarm.repeatMode, alarm.repeatFlags)
+        val clean = alarm.copy(
+            hour = alarm.hour.coerceIn(0, 23),
+            minute = alarm.minute.coerceIn(0, 59),
+            repeatMode = normMode,
+            repeatFlags = normFlags,
+            smartWindowMin = alarm.smartWindowMin.coerceIn(5, 60),
+            dirtyForWatch = alarm.watchAlarmId != null,
+            pendingDelete = false,
+            suppressedUntilEpochMs = 0L
+        )
+        val savedId = dao.upsertUnifiedAlarm(clean)
+        val wid = clean.watchAlarmId
+        if (watchClient.isConnected()) {
+            if (wid != null) {
+                watchClient.editWatchAlarm(
+                    XiaomiWireProto.WatchAlarm(
+                        id = wid,
+                        hour = clean.hour,
+                        minute = clean.minute,
+                        repeatMode = normMode,
+                        repeatFlags = normFlags,
+                        enabled = clean.enabled,
+                        smart = clean.watchSmartCode()
+                    )
+                )
+            } else {
+                inFlightAlarmCreateMs[savedId] = System.currentTimeMillis()
+                watchClient.createWatchAlarm(
+                    hour = clean.hour,
+                    minute = clean.minute,
+                    repeatMode = normMode,
+                    repeatFlags = normFlags,
+                    enabled = clean.enabled,
+                    smart = clean.watchSmartCode()
+                )
+            }
+        }
+        smartAlarmEngine.armUnified(dao.getAllUnifiedAlarmsRaw())
+        savedId
+    }
+
+    suspend fun deleteUnifiedAlarm(
+        id: Long,
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ) = alarmsSyncMutex.withLock {
+        val existing = dao.getUnifiedAlarmById(id) ?: return@withLock
+        val wid = existing.watchAlarmId
+        if (wid == null) {
+            dao.hardDeleteUnifiedAlarm(id)
+            inFlightAlarmCreateMs.remove(id)
+        } else {
+            dao.upsertUnifiedAlarm(existing.copy(pendingDelete = true, dirtyForWatch = false))
+            if (watchClient.isConnected()) {
+                watchClient.deleteWatchAlarm(wid)
+            }
+        }
+        smartAlarmEngine.armUnified(dao.getAllUnifiedAlarmsRaw())
+    }
+
+    suspend fun markUnifiedAlarmTriggered(alarmId: Long, reason: String) {
+        val existing = dao.getUnifiedAlarmById(alarmId)
+        if (existing != null) {
+            dao.upsertUnifiedAlarm(existing.copy(lastTriggeredText = reason))
+        }
+        markAlarmTriggered(reason)
+    }
+
+    /**
+     * Called when WHOOP AI Light-sleep wakes the user BEFORE the deadline `T`:
+     *  - One-shot alarm: turns OFF immediately in Room + on Redmi Watch.
+     *  - Repeating alarm: temporarily pauses the Redmi Watch copy until `deadline + 90s`
+     *    so the watch won't double-ring at `T`, then restores it automatically for tomorrow!
+     */
+    suspend fun handleUnifiedAlarmEarlyWake(
+        alarmId: Long,
+        deadlineEpochMs: Long,
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ) = alarmsSyncMutex.withLock {
+        val existing = dao.getUnifiedAlarmById(alarmId) ?: return@withLock
+        val (normMode, normFlags) = WatchAlarmReconciler.normalizeRepeat(existing.repeatMode, existing.repeatFlags)
+        val wid = existing.watchAlarmId
+        if (normMode == 0) {
+            dao.upsertUnifiedAlarm(
+                existing.copy(
+                    enabled = false,
+                    dirtyForWatch = wid != null,
+                    suppressedUntilEpochMs = 0L
+                )
+            )
+        } else {
+            dao.upsertUnifiedAlarm(
+                existing.copy(
+                    suppressedUntilEpochMs = deadlineEpochMs + 90_000L,
+                    dirtyForWatch = wid != null
+                )
+            )
+        }
+        if (wid != null && watchClient.isConnected()) {
+            watchClient.editWatchAlarm(
+                XiaomiWireProto.WatchAlarm(
+                    id = wid,
+                    hour = existing.hour,
+                    minute = existing.minute,
+                    repeatMode = normMode,
+                    repeatFlags = normFlags,
+                    enabled = false,
+                    smart = existing.watchSmartCode()
+                )
+            )
+        }
+        smartAlarmEngine.armUnified(dao.getAllUnifiedAlarmsRaw(), skipAlarmIds = setOf(alarmId))
+    }
+
+    suspend fun handleUnifiedAlarmDismissed(
+        dismissedAlarmId: Long?,
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ) = alarmsSyncMutex.withLock {
+        if (dismissedAlarmId != null) {
+            val existing = dao.getUnifiedAlarmById(dismissedAlarmId)
+            if (existing != null) {
+                val (normMode, normFlags) = WatchAlarmReconciler.normalizeRepeat(existing.repeatMode, existing.repeatFlags)
+                if (normMode == 0 && existing.enabled) {
+                    val wid = existing.watchAlarmId
+                    dao.upsertUnifiedAlarm(
+                        existing.copy(
+                            enabled = false,
+                            dirtyForWatch = wid != null,
+                            suppressedUntilEpochMs = 0L
+                        )
+                    )
+                    if (wid != null && watchClient.isConnected()) {
+                        watchClient.editWatchAlarm(
+                            XiaomiWireProto.WatchAlarm(
+                                id = wid,
+                                hour = existing.hour,
+                                minute = existing.minute,
+                                repeatMode = 0,
+                                repeatFlags = 0,
+                                enabled = false,
+                                smart = existing.watchSmartCode()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val all = dao.getAllUnifiedAlarmsRaw()
+        val skip = if (dismissedAlarmId != null) setOf(dismissedAlarmId) else emptySet()
+        smartAlarmEngine.armUnified(all, skipAlarmIds = skip)
+    }
+
+    suspend fun restoreSuppressedWatchAlarms(
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ) = alarmsSyncMutex.withLock {
+        val nowMs = System.currentTimeMillis()
+        val all = dao.getAllUnifiedAlarmsRaw()
+        var restoredAny = false
+        for (alarm in all) {
+            if (alarm.pendingDelete) continue
+            if (alarm.suppressedUntilEpochMs in 1L..nowMs) {
+                restoredAny = true
+                val (normMode, normFlags) = WatchAlarmReconciler.normalizeRepeat(alarm.repeatMode, alarm.repeatFlags)
+                val wid = alarm.watchAlarmId
+                dao.upsertUnifiedAlarm(
+                    alarm.copy(
+                        suppressedUntilEpochMs = 0L,
+                        dirtyForWatch = wid != null
+                    )
+                )
+                if (wid != null && watchClient.isConnected()) {
+                    watchClient.editWatchAlarm(
+                        XiaomiWireProto.WatchAlarm(
+                            id = wid,
+                            hour = alarm.hour,
+                            minute = alarm.minute,
+                            repeatMode = normMode,
+                            repeatFlags = normFlags,
+                            enabled = alarm.enabled,
+                            smart = alarm.watchSmartCode()
+                        )
+                    )
+                }
+            }
+        }
+        if (restoredAny) {
+            smartAlarmEngine.armUnified(dao.getAllUnifiedAlarmsRaw())
+        }
+    }
+
+    suspend fun reconcileWatchAlarms(
+        watchAlarms: List<XiaomiWireProto.WatchAlarm>,
+        watchClient: XiaomiWatchClient,
+        smartAlarmEngine: SmartAlarmEngine
+    ) = alarmsSyncMutex.withLock {
+        val now = System.currentTimeMillis()
+        inFlightAlarmCreateMs.entries.removeIf { (_, ts) -> now - ts > 15_000L }
+
+        val localAlarms = dao.getAllUnifiedAlarmsRaw()
+        val plan = WatchAlarmReconciler.reconcile(
+            localAlarms = localAlarms,
+            watchAlarms = watchAlarms,
+            inFlightCreateAlarmIds = inFlightAlarmCreateMs.keys.toSet(),
+            nowMs = now
+        )
+
+        for (id in plan.toHardDeleteIds) {
+            dao.hardDeleteUnifiedAlarm(id)
+            inFlightAlarmCreateMs.remove(id)
+        }
+        for (alarm in plan.toUpdate) {
+            dao.upsertUnifiedAlarm(alarm)
+            if (alarm.watchAlarmId != null) {
+                inFlightAlarmCreateMs.remove(alarm.id)
+            }
+        }
+        for (alarm in plan.toInsert) {
+            dao.upsertUnifiedAlarm(alarm)
+        }
+
+        if (watchClient.isConnected()) {
+            if (plan.watchDeleteIds.isNotEmpty()) {
+                watchClient.deleteWatchAlarms(plan.watchDeleteIds)
+            }
+            for (edit in plan.watchEdits) {
+                watchClient.editWatchAlarm(edit.watchAlarm)
+            }
+            for (alarm in plan.watchCreates) {
+                inFlightAlarmCreateMs[alarm.id] = now
+                watchClient.createWatchAlarm(
+                    hour = alarm.hour,
+                    minute = alarm.minute,
+                    repeatMode = alarm.repeatMode,
+                    repeatFlags = alarm.repeatFlags,
+                    enabled = alarm.enabled,
+                    smart = alarm.watchSmartCode()
+                )
+            }
+        }
+
+        // If the currently ringing one-shot alarm was switched off on the watch, dismiss WHOOP & phone too!
+        val ringingId = smartAlarmEngine.activeRingingAlarmId
+        if (ringingId != null && ringingId in plan.disabledOnWatchLocalIds) {
+            smartAlarmEngine.dismiss()
+        } else {
+            smartAlarmEngine.armUnified(dao.getAllUnifiedAlarmsRaw())
+        }
     }
 
     suspend fun toggleHabitToday(habitKey: String, completed: Boolean) {

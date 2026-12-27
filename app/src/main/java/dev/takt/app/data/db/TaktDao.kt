@@ -248,7 +248,7 @@ interface TaktDao {
     @Query("DELETE FROM day_notes WHERE id = :id")
     suspend fun hardDeleteDayNote(id: Long)
 
-    // ── Smart Alarm ──
+    // ── Smart Alarm (legacy single-row config kept for backward compatibility) ──
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSmartAlarm(config: SmartAlarmEntity)
 
@@ -257,6 +257,22 @@ interface TaktDao {
 
     @Query("SELECT * FROM smart_alarm_config WHERE id = 1 LIMIT 1")
     suspend fun getSmartAlarm(): SmartAlarmEntity?
+
+    // ── Unified Alarms (two-way synced between ТАКТ, Redmi Watch 6 Lite, and WHOOP 5.0 MG) ──
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUnifiedAlarm(alarm: UnifiedAlarmEntity): Long
+
+    @Query("SELECT * FROM unified_alarms WHERE pendingDelete = 0 ORDER BY hour ASC, minute ASC, id ASC")
+    fun observeVisibleUnifiedAlarms(): Flow<List<UnifiedAlarmEntity>>
+
+    @Query("SELECT * FROM unified_alarms ORDER BY id ASC")
+    suspend fun getAllUnifiedAlarmsRaw(): List<UnifiedAlarmEntity>
+
+    @Query("SELECT * FROM unified_alarms WHERE id = :id LIMIT 1")
+    suspend fun getUnifiedAlarmById(id: Long): UnifiedAlarmEntity?
+
+    @Query("DELETE FROM unified_alarms WHERE id = :id")
+    suspend fun hardDeleteUnifiedAlarm(id: Long)
 
     // ── Body Composition & Weight (Xiaomi Scale S400 + Manual) ──
     @Insert(onConflict = OnConflictStrategy.REPLACE)

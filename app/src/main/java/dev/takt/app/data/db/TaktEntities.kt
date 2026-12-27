@@ -296,6 +296,45 @@ data class SmartAlarmEntity(
 )
 
 @Entity(
+    tableName = "unified_alarms",
+    indices = [Index(value = ["watchAlarmId"])]
+)
+data class UnifiedAlarmEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val hour: Int = 7,
+    val minute: Int = 30,
+    val enabled: Boolean = true,
+    /** Xiaomi V2 repeatMode: 0 = once, 1 = daily, 5 = weekly bitmask (repeatFlags) */
+    val repeatMode: Int = 1,
+    /** Weekday bitmask when repeatMode == 5: bit 0 = Mon (1) .. bit 6 = Sun (64) */
+    val repeatFlags: Int = 0,
+    /** 1:1 with Redmi Watch smart toggle (watch smart=1 -> true, smart=2 -> false). */
+    val smartEnabled: Boolean = true,
+    /** AI Light-sleep wake window before hour:minute when smartEnabled == true (15..45 min). */
+    val smartWindowMin: Int = 30,
+    val useWhoopHaptics: Boolean = true,
+    val useWatchVibration: Boolean = true,
+    val usePhoneBackupSound: Boolean = true,
+    val backupDelaySec: Int = 45,
+    val watchAlarmId: Int? = null,
+    val dirtyForWatch: Boolean = false,
+    val pendingDelete: Boolean = false,
+    /** Temporarily pauses a repeating alarm's watch copy until deadline+90s after an early Light-sleep wake. */
+    val suppressedUntilEpochMs: Long = 0L,
+    val lastTriggeredText: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+) {
+    fun windowStartHourMinute(): Pair<Int, Int> {
+        val total = hour * 60 + minute
+        val win = if (smartEnabled) smartWindowMin.coerceIn(5, 60) else 0
+        val start = ((total - win) % 1440 + 1440) % 1440
+        return (start / 60) to (start % 60)
+    }
+
+    fun watchSmartCode(): Int = if (smartEnabled) 1 else 2
+}
+
+@Entity(
     tableName = "body_measurements",
     indices = [Index(value = ["epochSec"], unique = true)]
 )

@@ -70,9 +70,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.takt.app.data.db.UnifiedAlarmEntity
 import dev.takt.app.protocol.xiaomi.XiaomiWatchClient
 import dev.takt.app.service.watch.TaktNotificationListenerService
 import dev.takt.app.ui.TaktViewModel
+import dev.takt.app.ui.components.UnifiedAlarmEditorDialog
+import dev.takt.app.ui.components.UnifiedAlarmRow
 import dev.takt.app.ui.components.AnimatedMetricBar
 import dev.takt.app.ui.components.TaktBlock
 import dev.takt.app.ui.components.TaktFormatters
@@ -100,7 +103,7 @@ fun WatchControlScreen(
     val redmi by vm.redmiStatus.collectAsStateWithLifecycle()
     val prefs by vm.watchPrefs.collectAsStateWithLifecycle()
     val watchfaces by vm.watchfaces.collectAsStateWithLifecycle()
-    val alarms by vm.watchAlarms.collectAsStateWithLifecycle()
+    val alarms by vm.unifiedAlarms.collectAsStateWithLifecycle()
     val reminders by vm.watchReminders.collectAsStateWithLifecycle()
     val worldClocks by vm.watchWorldClocks.collectAsStateWithLifecycle()
     val uploadPct by vm.watchUploadProgress.collectAsStateWithLifecycle()
@@ -118,9 +121,8 @@ fun WatchControlScreen(
     var weatherCityInput by remember(weatherCity) { mutableStateOf(weatherCity) }
     var findingWatch by remember { mutableStateOf(false) }
     var showAddAlarmDialog by remember { mutableStateOf(false) }
+    var editingAlarm by remember { mutableStateOf<UnifiedAlarmEntity?>(null) }
     var showAddReminderDialog by remember { mutableStateOf(false) }
-    var alarmHour by remember { mutableIntStateOf(7) }
-    var alarmMin by remember { mutableIntStateOf(30) }
     var reminderTitle by remember { mutableStateOf("") }
     var reminderHour by remember { mutableIntStateOf(12) }
     var reminderMin by remember { mutableIntStateOf(0) }
@@ -437,32 +439,12 @@ fun WatchControlScreen(
                                 } else {
                                     alarms.forEachIndexed { idx, a ->
                                         if (idx > 0) TaktRowDivider()
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(TaktFormatters.timeHm(a.hour, a.minute), style = TaktNumericStyles.DialSecondary, color = TaktColors.PureWhite)
-                                                Text(
-                                                    when (a.repeatMode) {
-                                                        0 -> "Один раз"
-                                                        1 -> "Ежедневно"
-                                                        else -> "По дням"
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = TaktColors.TextSecondary
-                                                )
-                                            }
-                                            Switch(
-                                                checked = a.enabled,
-                                                onCheckedChange = { vm.toggleWatchAlarm(a, it) },
-                                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = TaktColors.PureWhite, uncheckedTrackColor = TaktColors.SurfaceElevated)
-                                            )
-                                            IconButton(onClick = { vm.deleteWatchAlarm(a.id) }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Удалить будильник", tint = TaktColors.TextTertiary)
-                                            }
-                                        }
+                                        UnifiedAlarmRow(
+                                            alarm = a,
+                                            onClick = { editingAlarm = a },
+                                            onToggle = { vm.toggleUnifiedAlarm(a, it) },
+                                            onDelete = { vm.deleteUnifiedAlarm(a.id) }
+                                        )
                                     }
                                 }
                             }
@@ -651,25 +633,14 @@ fun WatchControlScreen(
         )
     }
 
-    if (showAddAlarmDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddAlarmDialog = false },
-            containerColor = TaktColors.Surface,
-            title = { Text("Новый будильник", color = TaktColors.PureWhite) },
-            text = {
-                CompactTimeRow("Время", alarmHour, alarmMin) { h, m -> alarmHour = h; alarmMin = m }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        vm.createWatchAlarm(alarmHour, alarmMin, repeatMode = 1)
-                        showAddAlarmDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TaktColors.PureWhite, contentColor = Color.Black)
-                ) { Text("Создать") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddAlarmDialog = false }) { Text("Отмена", color = TaktColors.TextSecondary) }
+    if (showAddAlarmDialog || editingAlarm != null) {
+        UnifiedAlarmEditorDialog(
+            initial = editingAlarm,
+            onSave = { vm.saveUnifiedAlarm(it) },
+            onDelete = { id -> vm.deleteUnifiedAlarm(id) },
+            onDismiss = {
+                showAddAlarmDialog = false
+                editingAlarm = null
             }
         )
     }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.takt.app.alarm.SmartAlarmScheduler
 import dev.takt.app.compute.BloodPressureAnalyzer
 import dev.takt.app.compute.HealthMonitorEvaluator
 import dev.takt.app.protocol.whoop.WhoopBleClient
@@ -105,7 +106,8 @@ fun TodayScreen(
     val latestBody by vm.latestBody.collectAsStateWithLifecycle()
     val bpHistory by vm.bpHistory.collectAsStateWithLifecycle()
     val latestBp = remember(bpHistory) { BloodPressureAnalyzer.authoritativeSessions(bpHistory).firstOrNull() }
-    val alarm by vm.smartAlarm.collectAsStateWithLifecycle()
+    val unifiedAlarms by vm.unifiedAlarms.collectAsStateWithLifecycle()
+    val nextAlarm = remember(unifiedAlarms) { SmartAlarmScheduler.computeNextOccurrence(unifiedAlarms) }
     val whoop by vm.whoopStatus.collectAsStateWithLifecycle()
     val redmi by vm.redmiStatus.collectAsStateWithLifecycle()
     val calendarTasks by vm.calendarTasks.collectAsStateWithLifecycle()
@@ -391,16 +393,23 @@ fun TodayScreen(
                         TaktRowDivider()
                     }
 
-                    alarm?.let { cfg ->
+                    run {
+                        val active = nextAlarm?.alarm
+                        val trailingTime = active?.let { a ->
+                            if (a.smartEnabled) {
+                                val (sh, sm) = a.windowStartHourMinute()
+                                "${TaktFormatters.timeHm(sh, sm)}–${TaktFormatters.timeHm(a.hour, a.minute)}"
+                            } else {
+                                TaktFormatters.timeHm(a.hour, a.minute)
+                            }
+                        }
                         WhoopDayRow(
                             icon = Icons.Rounded.Alarm,
-                            iconTint = if (cfg.enabled) TaktColors.RecoveryGreen else TaktColors.TextTertiary,
+                            iconTint = if (active != null) TaktColors.RecoveryGreen else TaktColors.TextTertiary,
                             title = "Будильник",
-                            trailingValue = if (cfg.enabled) {
-                                "${TaktFormatters.timeHm(cfg.windowStartHour, cfg.windowStartMinute)}–${TaktFormatters.timeHm(cfg.windowEndHour, cfg.windowEndMinute)}"
-                            } else null,
-                            trailingCompactLabel = if (cfg.enabled) null else "ВЫКЛ",
-                            trailingColor = if (cfg.enabled) TaktColors.PureWhite else TaktColors.TextSecondary,
+                            trailingValue = trailingTime,
+                            trailingCompactLabel = if (active == null) "ВЫКЛ" else null,
+                            trailingColor = if (active != null) TaktColors.PureWhite else TaktColors.TextSecondary,
                             showChevron = true,
                             onClick = onOpenSleep
                         )

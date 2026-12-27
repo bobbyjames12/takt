@@ -105,6 +105,7 @@ class XiaomiWatchClient(
         fun onStartWorkoutGps(onFix: (tsSec: Long, lat: Double, lon: Double, alt: Double, speed: Float, bearing: Float) -> Unit): Boolean = false
         fun onStopWorkoutGps() {}
         suspend fun getCalendarEvents(): List<XiaomiWireProto.WatchCalendarEvent> = emptyList()
+        suspend fun onWatchAlarmsReceived(alarms: List<XiaomiWireProto.WatchAlarm>) {}
         suspend fun onWatchRemindersReceived(reminders: List<XiaomiWireProto.WatchReminder>) {}
         fun getFavoriteContacts(): List<XiaomiWireProto.ContactEntry> = emptyList()
         fun getCameraRemoteEnabled(): Boolean = true
@@ -523,6 +524,7 @@ class XiaomiWatchClient(
             if (!isAlive()) break
             try {
                 sendEncryptedCommand(XiaomiWireProto.buildGetBattery(), sendRaw)
+                sendEncryptedCommand(XiaomiWireProto.buildAlarmsGet(), sendRaw)
                 pullNewWorkouts(ackDelete, sendRaw)
                 if (System.currentTimeMillis() - lastWeatherPushMs >= 30 * 60_000L) {
                     pushWeatherToWatch(forceRefresh = false, sendRaw = sendRaw)
@@ -1097,6 +1099,10 @@ class XiaomiWatchClient(
                     XiaomiWireProto.SUBTYPE_ALARMS_GET -> {
                         _watchAlarms.value = cmd.alarms
                         Log.i(TAG, "V2 ALARMS count=${cmd.alarms.size}")
+                        sessionScope.launch {
+                            runCatching { callbacks.onWatchAlarmsReceived(cmd.alarms) }
+                                .onFailure { Log.w(TAG, "Watch alarms reconcile failed: ${it.message}") }
+                        }
                     }
                     XiaomiWireProto.SUBTYPE_REMINDERS_GET -> {
                         _watchReminders.value = cmd.reminders
@@ -1309,13 +1315,28 @@ class XiaomiWatchClient(
 
     fun deleteWatchface(id: String) = sendCommandAsync(XiaomiWireProto.buildWatchfaceDelete(id))
 
-    fun createWatchAlarm(hour: Int, minute: Int, repeatMode: Int = 1, enabled: Boolean = true) =
-        sendCommandAsync(XiaomiWireProto.buildAlarmCreate(hour, minute, repeatMode, 0, enabled, 2))
+    fun requestAlarms() = sendCommandAsync(XiaomiWireProto.buildAlarmsGet())
+
+    fun createWatchAlarm(
+        hour: Int,
+        minute: Int,
+        repeatMode: Int = 1,
+        repeatFlags: Int = 0,
+        enabled: Boolean = true,
+        smart: Int = 2
+    ) = sendCommandAsync(XiaomiWireProto.buildAlarmCreate(hour, minute, repeatMode, repeatFlags, enabled, smart))
+
+    fun editWatchAlarm(alarm: XiaomiWireProto.WatchAlarm) =
+        sendCommandAsync(XiaomiWireProto.buildAlarmEdit(alarm))
 
     fun toggleWatchAlarm(alarm: XiaomiWireProto.WatchAlarm, enabled: Boolean) =
         sendCommandAsync(XiaomiWireProto.buildAlarmEdit(alarm.copy(enabled = enabled)))
 
     fun deleteWatchAlarm(id: Int) = sendCommandAsync(XiaomiWireProto.buildAlarmDelete(listOf(id)))
+
+    fun deleteWatchAlarms(ids: List<Int>) {
+        if (ids.isNotEmpty()) sendCommandAsync(XiaomiWireProto.buildAlarmDelete(ids))
+    }
 
     fun isConnected(): Boolean = encryptionReady && activeSendRaw != null
 

@@ -139,16 +139,11 @@ object WhoopCommands {
             profile
         )
 
-    /**
-     * Hard upper bound for opcode 0x13 (`CMD_RUN_HAPTIC_MAVERICK`) `overallLoop`.
-     * In the WHOOP 5.0 MG / DRV2605 haptic controller, 3-bit value `7` (`0b111`) means
-     * INFINITE LOOP, and opcode 0x13 has no `maxDurationSeconds` timeout byte (unlike 0x42).
-     * Clamping to 1..6 guarantees a buzz always terminates on-band even if BLE drops.
-     */
+    /** Opcode 0x13 has no duration cap; 7 (0b111) is infinite loop in DRV2605/WHOOP. */
     const val MAX_SAFE_MAVERICK_LOOP = 6
 
     /** Instant haptic buzz on WHOOP 5.0 / MG (Maverick opcode 0x13) for Light-sleep Smart Alarm */
-    fun cmdBuzzGen5Maverick(seq: Int, overallLoop: Int = 3): ByteArray {
+    fun cmdBuzzGen5Maverick(seq: Int, overallLoop: Int = 5): ByteArray {
         val loop = overallLoop.coerceIn(1, MAX_SAFE_MAVERICK_LOOP).toByte()
         val payload = byteArrayOf(0x01, 47, 152.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, loop)
         return buildCommand(seq, CMD_RUN_HAPTIC_MAVERICK, payload, BandProfile.GEN5)

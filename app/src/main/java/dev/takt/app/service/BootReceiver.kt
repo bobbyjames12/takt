@@ -21,10 +21,8 @@ class BootReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 app.appScope.launch {
                     try {
-                        val cfg = app.repository.getOrCreateSmartAlarm()
-                        if (cfg.enabled) {
-                            app.smartAlarmEngine.arm(cfg)
-                        }
+                        val alarms = app.repository.getAllUnifiedAlarmsRaw()
+                        app.smartAlarmEngine.armUnified(alarms)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {

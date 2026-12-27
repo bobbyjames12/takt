@@ -23,10 +23,11 @@ import java.time.LocalDate
         CalendarTaskEntity::class,
         DayNoteEntity::class,
         SmartAlarmEntity::class,
+        UnifiedAlarmEntity::class,
         BodyMeasurementEntity::class,
         BloodPressureEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class TaktDatabase : RoomDatabase() {
@@ -222,6 +223,70 @@ abstract class TaktDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `unified_alarms` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `hour` INTEGER NOT NULL DEFAULT 7,
+                        `minute` INTEGER NOT NULL DEFAULT 30,
+                        `enabled` INTEGER NOT NULL DEFAULT 1,
+                        `repeatMode` INTEGER NOT NULL DEFAULT 1,
+                        `repeatFlags` INTEGER NOT NULL DEFAULT 0,
+                        `smartEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `smartWindowMin` INTEGER NOT NULL DEFAULT 30,
+                        `useWhoopHaptics` INTEGER NOT NULL DEFAULT 1,
+                        `useWatchVibration` INTEGER NOT NULL DEFAULT 1,
+                        `usePhoneBackupSound` INTEGER NOT NULL DEFAULT 1,
+                        `backupDelaySec` INTEGER NOT NULL DEFAULT 45,
+                        `watchAlarmId` INTEGER,
+                        `dirtyForWatch` INTEGER NOT NULL DEFAULT 0,
+                        `pendingDelete` INTEGER NOT NULL DEFAULT 0,
+                        `suppressedUntilEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `lastTriggeredText` TEXT,
+                        `createdAtMs` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_unified_alarms_watchAlarmId` ON `unified_alarms` (`watchAlarmId`)")
+                // Migrate legacy single SmartAlarmEntity into unified_alarms without losing schedule or toggles
+                db.execSQL(
+                    """
+                    INSERT INTO `unified_alarms` (
+                        hour, minute, enabled, repeatMode, repeatFlags, smartEnabled, smartWindowMin,
+                        useWhoopHaptics, useWatchVibration, usePhoneBackupSound, backupDelaySec,
+                        watchAlarmId, dirtyForWatch, pendingDelete, suppressedUntilEpochMs, lastTriggeredText, createdAtMs
+                    )
+                    SELECT
+                        windowEndHour,
+                        windowEndMinute,
+                        enabled,
+                        1,
+                        0,
+                        1,
+                        CASE
+                            WHEN ((windowEndHour * 60 + windowEndMinute) - (windowStartHour * 60 + windowStartMinute) + 1440) % 1440 BETWEEN 5 AND 60
+                            THEN ((windowEndHour * 60 + windowEndMinute) - (windowStartHour * 60 + windowStartMinute) + 1440) % 1440
+                            ELSE 30
+                        END,
+                        useWhoopHaptics,
+                        1,
+                        usePhoneBackupSound,
+                        backupDelaySec,
+                        NULL,
+                        0,
+                        0,
+                        0,
+                        lastTriggeredText,
+                        0
+                    FROM `smart_alarm_config`
+                    WHERE id = 1
+                    """.trimIndent()
+                )
+            }
+        }
+
         /** One-day fast every Saturday (all-day weekly series starting this/next Saturday). */
         internal fun seedWeeklyFasting(db: SupportSQLiteDatabase) {
             val start = java.time.LocalDate.now()
@@ -328,7 +393,7 @@ abstract class TaktDatabase : RoomDatabase() {
                     context.applicationContext,
                     TaktDatabase::class.java,
                     DB_NAME
-                ).addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                ).addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             seedWeeklyFasting(db)

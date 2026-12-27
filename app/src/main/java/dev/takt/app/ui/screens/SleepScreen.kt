@@ -54,7 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.takt.app.alarm.SmartAlarmEngine
+import dev.takt.app.alarm.SmartAlarmScheduler
 import dev.takt.app.data.TaktRepository
+import dev.takt.app.data.db.UnifiedAlarmEntity
 import dev.takt.app.protocol.whoop.WhoopBleClient
 import dev.takt.app.ui.TaktViewModel
 import dev.takt.app.ui.components.AnimatedMetricBar
@@ -63,6 +65,8 @@ import dev.takt.app.ui.components.SleepHypnogramCanvas
 import dev.takt.app.ui.components.TaktBlock
 import dev.takt.app.ui.components.TaktFormatters
 import dev.takt.app.ui.components.TaktRowDivider
+import dev.takt.app.ui.components.UnifiedAlarmEditorDialog
+import dev.takt.app.ui.components.UnifiedAlarmRow
 import dev.takt.app.ui.components.WhoopAtmosphericSurface
 import dev.takt.app.ui.components.WhoopCircularGauge
 import dev.takt.app.ui.components.WhoopDatePill
@@ -93,7 +97,7 @@ fun SleepScreen(
     onOpenDevices: () -> Unit
 ) {
     val recentDays by vm.recentDays.collectAsStateWithLifecycle()
-    val alarm by vm.smartAlarm.collectAsStateWithLifecycle()
+    val unifiedAlarms by vm.unifiedAlarms.collectAsStateWithLifecycle()
     val liveAlarm by vm.liveAlarmStatus.collectAsStateWithLifecycle()
     val whoop by vm.whoopStatus.collectAsStateWithLifecycle()
     val sleepEndedToday by vm.sleepEndedToday.collectAsStateWithLifecycle()
@@ -102,6 +106,8 @@ fun SleepScreen(
     val safeIndex = dayOffset.coerceIn(0, (recentDays.size - 1).coerceAtLeast(0))
     val daily = recentDays.getOrNull(safeIndex)
     var plannerGoal by remember { mutableStateOf(SleepPlannerGoal.PEAK) }
+    var editingAlarm by remember { mutableStateOf<UnifiedAlarmEntity?>(null) }
+    var showCreateAlarm by remember { mutableStateOf(false) }
 
     val whoopConnected = whoop.state == WhoopBleClient.ConnectionState.CONNECTED ||
         whoop.state == WhoopBleClient.ConnectionState.SYNCING
@@ -268,154 +274,161 @@ fun SleepScreen(
                 }
             }
 
-            // Smart alarm + sleep planner
-            alarm?.let { cfg ->
-                item {
-                    val baseNeed = daily?.sleepNeedMin ?: 465
-                    val targetSleepMin = (baseNeed * plannerGoal.factor).roundToInt()
-                    val wakeTotalMin = cfg.windowEndHour * 60 + cfg.windowEndMinute
-                    val bedtimeMin = ((wakeTotalMin - targetSleepMin - 15) % 1440 + 1440) % 1440
-                    val bedH = bedtimeMin / 60
-                    val bedM = bedtimeMin % 60
+            // Unified alarms (ТАКТ ↔ Redmi Watch 6 Lite ↔ WHOOP 5.0 MG) + sleep planner
+            item {
+                val nextOcc = remember(unifiedAlarms) { SmartAlarmScheduler.computeNextOccurrence(unifiedAlarms) }
+                val baseNeed = daily?.sleepNeedMin ?: 465
+                val targetSleepMin = (baseNeed * plannerGoal.factor).roundToInt()
+                val wakeTotalMin = nextOcc?.let { it.alarm.hour * 60 + it.alarm.minute } ?: (7 * 60 + 30)
+                val bedtimeMin = ((wakeTotalMin - targetSleepMin - 15) % 1440 + 1440) % 1440
+                val bedH = bedtimeMin / 60
+                val bedM = bedtimeMin % 60
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         WhoopSectionHeader(
-                            title = "Будильник",
+                            title = "Будильники",
                             trailing = "Отбой ${TaktFormatters.timeHm(bedH, bedM)}",
-                            trailingColor = TaktColors.SleepBlue
+                            trailingColor = TaktColors.SleepBlue,
+                            modifier = Modifier.weight(1f)
                         )
-                        TaktBlock(padding = 0.dp) {
-                            AlarmSwitchRow(
-                                label = "Умный подъём",
-                                checked = cfg.enabled,
-                                onCheckedChange = { vm.updateSmartAlarm(cfg.copy(enabled = it)) }
+                        IconButton(onClick = { showCreateAlarm = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Добавить будильник",
+                                tint = TaktColors.PureWhite
                             )
+                        }
+                    }
 
-                            TaktRowDivider()
-
-                            // Planner goal
+                    TaktBlock(padding = 0.dp) {
+                        if (liveAlarm.state == SmartAlarmEngine.AlarmState.RINGING) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(16.dp)
+                            ) {
+                                Button(
+                                    onClick = { vm.dismissRingingAlarm() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = TaktColors.AlertRed)
+                                ) {
+                                    Text("Выключить будильник", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            TaktRowDivider()
+                        }
+
+                        // Planner goal
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Цель",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TaktColors.TextPrimary
+                            )
+                            Spacer(Modifier.width(16.dp))
+                            WhoopSegmentedTrack(
+                                options = SleepPlannerGoal.entries,
+                                selected = plannerGoal,
+                                onSelect = { plannerGoal = it },
+                                modifier = Modifier.weight(1f)
+                            ) { goal, selected ->
+                                Text(
+                                    text = goal.pctRu,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) TaktColors.PureWhite else TaktColors.TextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        TaktRowDivider()
+
+                        if (unifiedAlarms.isEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) { showCreateAlarm = true }
+                                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Цель",
+                                    text = "Нет будильников",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TaktColors.TextPrimary
+                                    color = TaktColors.TextSecondary
                                 )
-                                Spacer(Modifier.width(16.dp))
-                                WhoopSegmentedTrack(
-                                    options = SleepPlannerGoal.entries,
-                                    selected = plannerGoal,
-                                    onSelect = { plannerGoal = it },
-                                    modifier = Modifier.weight(1f)
-                                ) { goal, selected ->
-                                    Text(
-                                        text = goal.pctRu,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) TaktColors.PureWhite else TaktColors.TextSecondary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                Text(
+                                    text = "Добавить",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TaktColors.SleepBlue
+                                )
                             }
+                        } else {
+                            unifiedAlarms.forEachIndexed { idx, itemAlarm ->
+                                if (idx > 0) TaktRowDivider()
+                                UnifiedAlarmRow(
+                                    alarm = itemAlarm,
+                                    onClick = { editingAlarm = itemAlarm },
+                                    onToggle = { vm.toggleUnifiedAlarm(itemAlarm, it) }
+                                )
+                            }
+                        }
 
-                            TaktRowDivider()
+                        TaktRowDivider()
 
-                            TimeStepperRow(
-                                label = "Окно с",
-                                hour = cfg.windowStartHour,
-                                minute = cfg.windowStartMinute,
-                                onAdjust = { deltaMin ->
-                                    val (nh, nm) = shiftTime(cfg.windowStartHour, cfg.windowStartMinute, deltaMin)
-                                    vm.updateSmartAlarm(cfg.copy(windowStartHour = nh, windowStartMinute = nm))
-                                }
-                            )
-
-                            TaktRowDivider()
-
-                            TimeStepperRow(
-                                label = "Подъём до",
-                                hour = cfg.windowEndHour,
-                                minute = cfg.windowEndMinute,
-                                onAdjust = { deltaMin ->
-                                    val (nh, nm) = shiftTime(cfg.windowEndHour, cfg.windowEndMinute, deltaMin)
-                                    vm.updateSmartAlarm(cfg.copy(windowEndHour = nh, windowEndMinute = nm))
-                                }
-                            )
-
-                            TaktRowDivider()
-
-                            AlarmSwitchRow(
-                                label = "Вибрация WHOOP",
-                                checked = cfg.useWhoopHaptics,
-                                onCheckedChange = { vm.updateSmartAlarm(cfg.copy(useWhoopHaptics = it)) }
-                            )
-
-                            TaktRowDivider()
-
-                            AlarmSwitchRow(
-                                label = "Звук телефона",
-                                checked = cfg.usePhoneBackupSound,
-                                onCheckedChange = { vm.updateSmartAlarm(cfg.copy(usePhoneBackupSound = it)) }
-                            )
-
-                            TaktRowDivider()
-
-                            Row(
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { vm.testWhoopHaptics() },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = TaktColors.SurfaceElevated,
+                                    contentColor = TaktColors.TextPrimary
+                                )
                             ) {
-                                Button(
-                                    onClick = { vm.testWhoopHaptics() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TaktColors.SurfaceElevated,
-                                        contentColor = TaktColors.TextPrimary
-                                    )
-                                ) {
-                                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Тест вибрации", style = MaterialTheme.typography.labelLarge)
-                                }
-                                if (liveAlarm.state == SmartAlarmEngine.AlarmState.RINGING) {
-                                    Button(
-                                        onClick = { vm.dismissRingingAlarm() },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = TaktColors.AlertRed)
-                                    ) {
-                                        Text("Выключить", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = { vm.stopWhoopHaptics() },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = TaktColors.SurfaceElevated,
-                                            contentColor = TaktColors.TextSecondary
-                                        )
-                                    ) {
-                                        Text("Стоп", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                }
+                                Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Тест вибрации", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCreateAlarm || editingAlarm != null) {
+        UnifiedAlarmEditorDialog(
+            initial = editingAlarm,
+            onSave = { vm.saveUnifiedAlarm(it) },
+            onDelete = { id -> vm.deleteUnifiedAlarm(id) },
+            onDismiss = {
+                showCreateAlarm = false
+                editingAlarm = null
+            }
+        )
     }
 }
 

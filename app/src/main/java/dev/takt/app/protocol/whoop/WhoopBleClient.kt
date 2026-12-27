@@ -506,8 +506,8 @@ class WhoopBleClient(
         realtimeImuEnabledOnBand = enable
     }
 
-    /** Fire immediate finite WHOOP 5.0 MG haptic motor buzz (Maverick opcode 0x13, safely clamped to 1..6) */
-    suspend fun buzzMaverick(loopCount: Int = 3) {
+    /** Fire immediate WHOOP 5.0 MG haptic motor buzz (Maverick opcode 0x13) */
+    suspend fun buzzMaverick(loopCount: Int = 5) {
         writeFrame(WhoopCommands.cmdBuzzGen5Maverick(nextSeq(), loopCount))
     }
 
