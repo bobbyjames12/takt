@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-21T23:20:00Z",
+  "title": "Design System: ТАКТ (Pure OLED WHOOP 5.0)",
+  "platform": "android",
+  "direction": {
+    "form": "whoop-5-pure-oled-precision-telemetry",
+    "seedReference": "seed:68ad8cd80df56472"
+  },
+  "extensions": {
+    "elevation": "pure-oled-borderless-tonal-wells",
+    "fonts": ["Oswald", "Golos Text", "IBM Plex Mono"],
+    "touchTargetMinDp": 48,
+    "tabularNumerals": true,
+    "edgeToEdge": true,
+    "language": "ru"
+  }
+}
