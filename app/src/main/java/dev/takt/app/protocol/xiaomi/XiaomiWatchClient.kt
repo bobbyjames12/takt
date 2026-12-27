@@ -993,7 +993,7 @@ class XiaomiWatchClient(
                     sessionKeys = keys
                     val confirmHmac = XiaomiCrypto.computePhoneConfirmHmac(keys, pNonce, wNonce)
                     val devProto = XiaomiWireProto.buildCompanionDevice(
-                        platformType = if (_status.value.transport == "BLE V2") 1 else 0,
+                        platformType = 0, // Always Android (0) to unlock full watchface/mass capabilities
                         apiLevel = Build.VERSION.SDK_INT.toFloat(),
                         phoneModel = Build.MODEL,
                         region2 = Locale.getDefault().country.ifBlank { "RU" }.uppercase(Locale.US)
@@ -1053,13 +1053,18 @@ class XiaomiWatchClient(
                 when (cmd.subtype) {
                     XiaomiWireProto.SUBTYPE_WF_LIST -> {
                         _watchfaces.value = cmd.watchfaces
-                        Log.i(TAG, "V2 WATCHFACES count=${cmd.watchfaces.size} active=${cmd.watchfaces.firstOrNull { it.active }?.name}")
+                        val summary = cmd.watchfaces.joinToString { "${it.id}(${it.name},act=${it.active},del=${it.canDelete})" }
+                        Log.i(TAG, "V2 WATCHFACES count=${cmd.watchfaces.size} [$summary]")
                     }
                     XiaomiWireProto.SUBTYPE_WF_INSTALL -> {
+                        Log.i(TAG, "V2 WF_INSTALL_RESP status=${cmd.watchfaceInstallStatus} rawHex=${cmd.rawPayloadHex}")
                         cmd.watchfaceInstallStatus?.let { watchfaceInstallSignal?.complete(it) }
                     }
                     XiaomiWireProto.SUBTYPE_WF_DELETE -> {
                         sendEncryptedCommand(XiaomiWireProto.buildWatchfaceListGet(), sendRaw)
+                    }
+                    else -> {
+                        Log.i(TAG, "V2 WF_OTHER sub=${cmd.subtype} status=${cmd.watchfaceInstallStatus} rawHex=${cmd.rawPayloadHex}")
                     }
                 }
             }
@@ -1420,10 +1425,18 @@ class XiaomiWatchClient(
                 try {
                     runCatching {
                     watchfaceInstallSignal = CompletableDeferred()
-                    sendEncryptedCommand(XiaomiWireProto.buildWatchfaceInstallStart(parsed.id, bytes.size), send)
-                    val wfStatus = withTimeoutOrNull(8_000) { watchfaceInstallSignal?.await() } ?: -1
+                    Log.i(TAG, "V2 WF_INSTALL_REQ id=${parsed.id} size=${bytes.size} transport=${_status.value.transport} ver=65536")
+                    sendEncryptedCommand(XiaomiWireProto.buildWatchfaceInstallStart(parsed.id, bytes.size, versionCode = 65536L), send)
+                    var wfStatus = withTimeoutOrNull(8_000) { watchfaceInstallSignal?.await() } ?: -1
+                    if (wfStatus == 6) {
+                        // Retry once without version_code (legacy Gadgetbridge PrepareInfo) in case firmware rejects field 3
+                        watchfaceInstallSignal = CompletableDeferred()
+                        Log.i(TAG, "V2 WF_INSTALL_RETRY id=${parsed.id} size=${bytes.size} ver=null")
+                        sendEncryptedCommand(XiaomiWireProto.buildWatchfaceInstallStart(parsed.id, bytes.size, versionCode = null), send)
+                        wfStatus = withTimeoutOrNull(8_000) { watchfaceInstallSignal?.await() } ?: -1
+                    }
                     if (wfStatus != 0) {
-                        error("Часы отклонили установку (status=$wfStatus)")
+                        error("Часы отклонили установку: ${XiaomiWireProto.prepareStatusName(wfStatus)} ($wfStatus)")
                     }
 
                     val md5 = MessageDigest.getInstance("MD5").digest(bytes)
@@ -1450,7 +1463,8 @@ class XiaomiWatchClient(
                         putInt(crc)
                     }.array()
 
-                    val partSize = (ack.chunkSize - 4).coerceIn(256, 4092)
+                    // MiWearPacket body = Channel(1) + Op(1) + totalParts(2) + partNum(2) + fragment
+                    val partSize = (ack.chunkSize - 6).coerceIn(256, 4090)
                     val totalParts = ((fullPayload.size + partSize - 1) / partSize).coerceAtLeast(1)
 
                     for (partIdx in 0 until totalParts) {

@@ -587,9 +587,11 @@ fun WatchControlScreen(
                                                 )
                                                 Column {
                                                     Text(wf.name, style = MaterialTheme.typography.bodyMedium, color = TaktColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    if (wf.active) {
-                                                        Text("Активен", style = MaterialTheme.typography.labelSmall, color = TaktColors.TextSecondary)
+                                                    val meta = buildString {
+                                                        if (wf.active) append("Активен · ")
+                                                        append("ID ${wf.id}")
                                                     }
+                                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = TaktColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                             if (!wf.active) {

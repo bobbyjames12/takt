@@ -306,6 +306,63 @@ class XiaomiProtocolTest {
         assertTrue(XiaomiWatchfaceBinaryParser.parse(badMagic).isFailure)
     }
 
+    @Test
+    fun watchfaceInstallEncodesVersionCodeAndDecodesPrepareReplyAndCapability() {
+        // CompanionDevice must advertise full 0xFFFFFFFF capability bitmask
+        val comp = XiaomiWireProto.buildCompanionDevice(0, 35f, "OnePlus", "RU")
+        val cr = XiaomiWireProto.ProtoReader(comp)
+        var cap = 0L
+        while (cr.hasMore()) {
+            val (f, w) = cr.readTag() ?: break
+            if (f == 4) cap = cr.readVarint() else cr.skip(w)
+        }
+        assertEquals(0xFFFFFFFFL, cap)
+
+        // PrepareInfo must encode id(1), size(2), version_code(3)=65536
+        val startCmd = XiaomiWireProto.buildWatchfaceInstallStart("900100105", 58212, versionCode = 65536L)
+        val outer = XiaomiWireProto.ProtoReader(startCmd)
+        var wfBytes: ByteArray? = null
+        while (outer.hasMore()) {
+            val (f, w) = outer.readTag() ?: break
+            if (f == 6) wfBytes = outer.readLengthDelimited() else outer.skip(w)
+        }
+        val wr = XiaomiWireProto.ProtoReader(wfBytes!!)
+        var prepBytes: ByteArray? = null
+        while (wr.hasMore()) {
+            val (f, w) = wr.readTag() ?: break
+            if (f == 6) prepBytes = wr.readLengthDelimited() else wr.skip(w)
+        }
+        val pr = XiaomiWireProto.ProtoReader(prepBytes!!)
+        var gotId = ""; var gotSize = 0L; var gotVer = 0L
+        while (pr.hasMore()) {
+            val (f, w) = pr.readTag() ?: break
+            when (f) {
+                1 -> gotId = pr.readString()
+                2 -> gotSize = pr.readVarint()
+                3 -> gotVer = pr.readVarint()
+                else -> pr.skip(w)
+            }
+        }
+        assertEquals("900100105", gotId)
+        assertEquals(58212L, gotSize)
+        assertEquals(65536L, gotVer)
+
+        // Decode PrepareReply (WatchFace field 9 -> {1: id, 2: prepare_status})
+        val replyInner = XiaomiWireProto.ProtoWriter().apply {
+            writeString(1, "900100105")
+            writeVarint(2, 0L)
+        }.toByteArray()
+        val wfReply = XiaomiWireProto.ProtoWriter().apply { writeBytes(9, replyInner) }.toByteArray()
+        val fullReply = XiaomiWireProto.ProtoWriter().apply {
+            writeVarint(1, 4L)
+            writeVarint(2, 4L)
+            writeBytes(6, wfReply)
+        }.toByteArray()
+        val decoded = XiaomiWireProto.decodeCommand(fullReply)
+        assertEquals(0, decoded.watchfaceInstallStatus)
+        assertTrue(decoded.rawPayloadHex != null)
+    }
+
     private fun containsSubsequence(haystack: ByteArray, needle: ByteArray): Boolean {
         for (i in 0..(haystack.size - needle.size)) {
             if (needle.indices.all { j -> haystack[i + j] == needle[j] }) return true

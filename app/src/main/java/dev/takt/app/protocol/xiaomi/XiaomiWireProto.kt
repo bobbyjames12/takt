@@ -227,7 +227,7 @@ object XiaomiWireProto {
 
     /** CompanionDevice payload (encrypted via AES-128-CCM inside Auth Step 3) */
     fun buildCompanionDevice(
-        platformType: Int = 0, // 0 = Android (SPP default), 1 = iOS (BLE dual-mode hint)
+        platformType: Int = 0, // 0 = Android (unlocks full feature set, matching AstroBox/Mi Fitness)
         apiLevel: Float,
         phoneModel: String,
         region2: String
@@ -235,7 +235,8 @@ object XiaomiWireProto {
         writeVarint(1, platformType.toLong())
         writeFloat32(2, apiLevel)
         writeString(3, phoneModel)
-        writeVarint(4, 224L)
+        // Unlock full companion capability bitmask (0xFFFFFFFF) so watchface/mass commands are permitted
+        writeVarint(4, 0xFFFFFFFFL)
         writeString(5, region2.take(2).uppercase())
     }.toByteArray()
 
@@ -803,13 +804,32 @@ object XiaomiWireProto {
         return buildCommand(TYPE_WATCHFACE, SUBTYPE_WF_DELETE, fieldTag = 6, fieldBytes = wf)
     }
 
-    fun buildWatchfaceInstallStart(id: String, sizeBytes: Int): ByteArray {
+    fun buildWatchfaceInstallStart(
+        id: String,
+        sizeBytes: Int,
+        versionCode: Long? = 65536L
+    ): ByteArray {
         val start = ProtoWriter().apply {
             writeString(1, id)
             writeVarint(2, sizeBytes.toLong())
+            if (versionCode != null) writeVarint(3, versionCode)
         }.toByteArray()
         val wf = ProtoWriter().apply { writeBytes(6, start) }.toByteArray()
         return buildCommand(TYPE_WATCHFACE, SUBTYPE_WF_INSTALL, fieldTag = 6, fieldBytes = wf)
+    }
+
+    fun prepareStatusName(status: Int): String = when (status) {
+        0 -> "READY"
+        1 -> "BUSY (часы заняты)"
+        2 -> "DUPLICATED (уже установлен)"
+        3 -> "LOW_STORAGE (нет памяти)"
+        4 -> "LOW_BATTERY (низкий заряд)"
+        5 -> "DOWNGRADE (ID уже занят)"
+        6 -> "OP_NOT_SUPPORT (не поддерживается)"
+        7 -> "EXCEED_QUANTITY_LIMIT (лимит слотов)"
+        8 -> "NETWORK_ERROR"
+        255 -> "FAILED"
+        else -> "status=$status"
     }
 
     fun buildDataUploadRequest(type: Int, md5: ByteArray, sizeBytes: Int): ByteArray {
@@ -1101,6 +1121,22 @@ object XiaomiWireProto {
                         }
                     }
                     5 -> wfInstallStatus = wr.readVarint().toInt()
+                    7 -> { // InstallResult { 1: id, 2: code }
+                        val ir = ProtoReader(wr.readLengthDelimited())
+                        while (ir.hasMore()) {
+                            val (ifd, iwr) = ir.readTag() ?: break
+                            if (ifd == 2) wfInstallStatus = ir.readVarint().toInt()
+                            else ir.skip(iwr)
+                        }
+                    }
+                    9 -> { // PrepareReply { 1: id, 2: prepare_status, 3: select_compress_mode, 4: expected_slice_length }
+                        val pr = ProtoReader(wr.readLengthDelimited())
+                        while (pr.hasMore()) {
+                            val (pfd, pwr) = pr.readTag() ?: break
+                            if (pfd == 2) wfInstallStatus = pr.readVarint().toInt()
+                            else pr.skip(pwr)
+                        }
+                    }
                     else -> wr.skip(w)
                 }
             }
@@ -1373,7 +1409,7 @@ object XiaomiWireProto {
             }
         }
 
-        val rawHex = if (type == TYPE_GNSS || (type == TYPE_HEALTH && subtype in listOf(1, 2, 26, 29, 30))) {
+        val rawHex = if (type == TYPE_GNSS || type == TYPE_WATCHFACE || (type == TYPE_HEALTH && subtype in listOf(1, 2, 26, 29, 30))) {
             bytes.joinToString("") { "%02X".format(it) }
         } else null
 
